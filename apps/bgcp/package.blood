@@ -6,9 +6,9 @@ Package {
     caps: [.Stdio, .Env, .Fs, .Clock]
     test_caps: []
     deps: [
-        Dep { name: "gcp.core", caps: [] }
-        Dep { name: "gcp.transport", caps: [], allow_ffi: true }
+        Dep { name: "gcp.core", caps: [.Clock] }
+        Dep { name: "gcp.transport", caps: [.Clock], allow_ffi: true }
         Dep { name: "gcp.auth", caps: [.Env, .Fs, .Clock] }
-        Dep { name: "gcp.services", caps: [] }
+        Dep { name: "gcp.services", caps: [.Clock] }
     ]
 }

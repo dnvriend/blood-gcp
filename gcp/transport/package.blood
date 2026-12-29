@@ -4,8 +4,9 @@ Package {
     name: "gcp.transport"
     version: "0.1.0"
     src: "src"
+    caps: [.Clock]
     deps: [
-        Dep { name: "gcp.core", caps: [] }
+        Dep { name: "gcp.core", caps: [.Clock] }
     ]
     ffi: Ffi {
         symbols: ["blood_gcp_*"]

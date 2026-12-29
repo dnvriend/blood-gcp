@@ -2,9 +2,9 @@ Package {
     name: "gcp.services"
     version: "0.1.0"
     src: "src"
-    caps: []
+    caps: [.Clock]
     test_caps: []
     deps: [
-        Dep { name: "gcp.core", caps: [] }
+        Dep { name: "gcp.core", caps: [.Clock] }
     ]
 }
