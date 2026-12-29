@@ -1,0 +1,14 @@
+Package {
+    name: "bgcp_cli"
+    version: "0.1.0"
+    src: "src"
+    entry: "bgcp_cli.main"
+    caps: [.Stdio, .Env, .Fs, .Clock]
+    test_caps: []
+    deps: [
+        Dep { name: "gcp.core", caps: [] }
+        Dep { name: "gcp.transport", caps: [], allow_ffi: true }
+        Dep { name: "gcp.auth", caps: [.Env, .Fs, .Clock] }
+        Dep { name: "gcp.services", caps: [] }
+    ]
+}

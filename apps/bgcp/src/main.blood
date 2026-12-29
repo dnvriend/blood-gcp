@@ -1,0 +1,367 @@
+/// Agent-first GCP probe CLI built on blood-gcp (Blood 0.0.26).
+namespace bgcp_cli
+
+pub enum CliAction {
+    Version,
+    Help,
+    Guide,
+    Projects { json_out: bool },
+    Probe { project_id: str, json_out: bool },
+    Error { message: str, json_out: bool },
+}
+
+pub fn version_line() -> str {
+    "${gcp.core.SDK_NAME} ${gcp.core.SDK_VERSION}"
+}
+
+pub fn help_text() -> str {
+    """
+    bgcp (blood-gcp v${gcp.core.SDK_VERSION}) — Native Blood 0.0.26 GCP SDK & probe CLI
+
+    USAGE:
+      bgcp projects [--json]
+      bgcp probe --project <project-id> [--json]
+      bgcp guide
+      bgcp --version | --help
+
+    EXAMPLES:
+      bgcp projects
+      bgcp probe --project gen-lang-client-0720503566 --json
+    """
+}
+
+pub fn guide_text() -> str {
+    """
+    # bgcp (blood-gcp) — Agent Guide
+
+    AUTH CHAIN (ADC)
+      1. GOOGLE_OAUTH_ACCESS_TOKEN / CLOUDSDK_AUTH_ACCESS_TOKEN
+      2. GOOGLE_APPLICATION_CREDENTIALS (service_account RS256 JWT or authorized_user)
+      3. ~/.config/gcloud/application_default_credentials.json (authorized_user refresh)
+      4. GCE / Cloud Run Metadata Server
+
+    COMMANDS
+      bgcp projects [--json]                  List active GCP projects
+      bgcp probe --project <id> [--json]      Read-only inventory probe across 10 GCP APIs
+    """
+}
+
+pub fn parse_args(args: [str]) -> CliAction {
+    let json_out = false
+    for a in args {
+        if a == "--json" { json_out = true }
+    }
+    if args.is_empty() { return .Help }
+    let cmd = args[0]
+    if cmd == "--version" || cmd == "-V" || cmd == "version" { return .Version }
+    if cmd == "--help" || cmd == "-h" || cmd == "help" { return .Help }
+    if cmd == "guide" { return .Guide }
+    if cmd == "projects" { return .Projects { json_out } }
+    if cmd == "probe" {
+        let project_id = ""
+        let i: u64 = 1
+        while i < args.len() {
+            if args[i] == "--project" && i + 1 < args.len() {
+                project_id = args[i + 1].clone()
+                i = i + 2
+            } else if args[i] == "--json" {
+                i = i + 1
+            } else {
+                return .Error { message: "unknown flag `${args[i]}`", json_out }
+            }
+        }
+        if project_id.is_empty() {
+            return .Error { message: "`probe` requires `--project <project-id>`", json_out }
+        }
+        return .Probe { project_id, json_out }
+    }
+    .Error { message: "unknown command `${cmd}`", json_out }
+}
+
+priv fn println_out(line: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out("${line}\n")?
+    } catch {
+        io_err => std.sys.Stdio.eprintln("stdout write failed: ${io_err}")
+    }
+}
+
+priv fn emit_err(msg: str, json_out: bool) -> u8 needs { std.sys.Stdio } {
+    if json_out {
+        let ob = std.json.object()
+        ob.push("ok", std.json.Value.Bool { value: false })
+        ob.push("error", std.json.Value.Str { value: msg.clone() })
+        println_out(ob.finish().encode())
+    } else {
+        std.sys.Stdio.eprintln("error: ${msg}")
+    }
+    2
+}
+
+priv fn count_json_list_field(v: std.json.Value, key: str) -> i64 {
+    match v {
+        .Object { keys, values } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                if keys[i] == key {
+                    match values[i] {
+                        .List { items } => return items.len().to_i64()
+                        .Null {} => return 0
+                        .Bool { .. } => return 0
+                        .Number { .. } => return 0
+                        .Str { .. } => return 0
+                        .Object { .. } => return 0
+                    }
+                }
+                i = i + 1
+            }
+            0
+        }
+        .Null {} => 0
+        .Bool { .. } => 0
+        .Number { .. } => 0
+        .Str { .. } => 0
+        .List { .. } => 0
+    }
+}
+
+priv fn count_aggregated_field(v: std.json.Value, field: str) -> i64 {
+    match v {
+        .Object { keys, values } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                if keys[i] == "items" {
+                    return count_items_map(values[i], field)
+                }
+                i = i + 1
+            }
+            0
+        }
+        .Null {} => 0
+        .Bool { .. } => 0
+        .Number { .. } => 0
+        .Str { .. } => 0
+        .List { .. } => 0
+    }
+}
+
+priv fn count_items_map(items_obj: std.json.Value, field: str) -> i64 {
+    match items_obj {
+        .Object { keys, values } => {
+            let total: i64 = 0
+            let i: u64 = 0
+            while i < keys.len() {
+                total = total + count_json_list_field(values[i], field)
+                i = i + 1
+            }
+            total
+        }
+        .Null {} => 0
+        .Bool { .. } => 0
+        .Number { .. } => 0
+        .Str { .. } => 0
+        .List { .. } => 0
+    }
+}
+
+priv fn run_projects(json_out: bool) -> u8 needs { gcp.core.Call, std.sys.Stdio } fails { gcp.core.GcpError } {
+    let projects = gcp.services.search_projects()?
+    if json_out {
+        let items = std.buf.new<std.json.Value>()
+        for p in projects {
+            let po = std.json.object()
+            po.push("project_id", std.json.Value.Str { value: gcp.core.opt_str(p.project_id, "") })
+            po.push("display_name", std.json.Value.Str { value: gcp.core.opt_str(p.display_name, "") })
+            po.push("state", std.json.Value.Str { value: gcp.core.opt_str(p.state, "") })
+            std.buf.push(mut items, po.finish())
+        }
+        let root = std.json.object()
+        root.push("ok", std.json.Value.Bool { value: true })
+        root.push("count", std.json.Value.from_u64(projects.len()))
+        root.push("projects", std.json.Value.List { items: move items })
+        println_out(root.finish().encode())
+    } else {
+        println_out("GCP Projects (${projects.len()}):")
+        for p in projects {
+            let pid = gcp.core.opt_str(p.project_id, "")
+            let dname = gcp.core.opt_str(p.display_name, "")
+            let st = gcp.core.opt_str(p.state, "")
+            println_out("  ${pid}  (${dname})  [${st}]")
+        }
+    }
+    0
+}
+
+priv fn probe_bucket_public_count(buckets: [gcp.services.StorageBucket]) -> i64 needs { gcp.core.Call } {
+    let pub_cnt: i64 = 0
+    for b in buckets {
+        let bname = gcp.core.opt_str(b.name, "")
+        if bname.is_empty() { continue }
+        let is_pub = try {
+            let pol = gcp.services.get_bucket_iam_policy(bname)?
+            policy_has_public_member(pol)
+        } catch {
+            err => {
+                let _ = err.code
+                false
+            }
+        }
+        if is_pub { pub_cnt = pub_cnt + 1 }
+    }
+    pub_cnt
+}
+
+priv fn policy_has_public_member(pol: gcp.services.IamPolicy) -> bool {
+    for bind in pol.bindings ?? [] {
+        for m in bind.members ?? [] {
+            if m == "allUsers" || m == "allAuthenticatedUsers" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn probe_sa_keys(sas: [gcp.services.ServiceAccount]) -> i64 needs { gcp.core.Call } {
+    let total: i64 = 0
+    for sa in sas {
+        let sname = gcp.core.opt_str(sa.name, "")
+        if sname.is_empty() { continue }
+        let keys = try {
+            gcp.services.list_service_account_keys(sname)?
+        } catch {
+            err => {
+                let _ = err.code
+                []
+            }
+        }
+        total = total + keys.len().to_i64()
+    }
+    total
+}
+
+priv fn classify_probe_err(err: gcp.core.GcpError) -> str {
+    if err.is_api_disabled() {
+        return "disabled"
+    }
+    if err.is_permission_denied() {
+        return "denied"
+    }
+    "error(${err.code})"
+}
+
+priv fn run_probe(project_id: str, json_out: bool) -> u8 needs { gcp.core.Call, std.sys.Stdio } {
+    let dname = try {
+        let proj = gcp.services.get_project(project_id)?
+        gcp.core.opt_str(proj.display_name, project_id)
+    } catch {
+        err => {
+            let _ = classify_probe_err(err)
+            project_id.clone()
+        }
+    }
+    let svcs_status = "ok"
+    let svcs: Vec<str> = try {
+        gcp.services.list_enabled_services(project_id)?
+    } catch {
+        err => {
+            svcs_status = classify_probe_err(err)
+            []
+        }
+    }
+    let iam_bindings = try { (gcp.services.get_project_iam_policy(project_id)?.bindings ?? []).len().to_i64() } catch { err => { let _ = err.code; -1 } }
+    let sas = try { gcp.services.list_service_accounts(project_id)? } catch { err => { let _ = err.code; [] } }
+    let sa_user_keys = probe_sa_keys(sas)
+    let buckets = try { gcp.services.list_buckets(project_id)? } catch { err => { let _ = err.code; [] } }
+    let pub_buckets = probe_bucket_public_count(buckets)
+    let vms = try { count_aggregated_field(gcp.services.list_compute_instances_raw(project_id)?, "instances") } catch { err => { let _ = err.code; -1 } }
+    let disks = try { count_aggregated_field(gcp.services.list_compute_disks_raw(project_id)?, "disks") } catch { err => { let _ = err.code; -1 } }
+    let snaps = try { count_json_list_field(gcp.services.list_compute_snapshots_raw(project_id)?, "items") } catch { err => { let _ = err.code; -1 } }
+    let ips = try { count_aggregated_field(gcp.services.list_compute_addresses_raw(project_id)?, "addresses") } catch { err => { let _ = err.code; -1 } }
+    let fws = try { count_json_list_field(gcp.services.list_compute_firewalls_raw(project_id)?, "items") } catch { err => { let _ = err.code; -1 } }
+    let gke = try { count_json_list_field(gcp.services.list_gke_clusters_raw(project_id)?, "clusters") } catch { err => { let _ = err.code; -1 } }
+    let sql = try { count_json_list_field(gcp.services.list_sql_instances_raw(project_id)?, "items") } catch { err => { let _ = err.code; -1 } }
+    let ar = try { count_json_list_field(gcp.services.list_artifact_repos_raw(project_id)?, "repositories") } catch { err => { let _ = err.code; -1 } }
+    let logs = try { count_json_list_field(gcp.services.list_log_buckets_raw(project_id)?, "buckets") } catch { err => { let _ = err.code; -1 } }
+
+    if json_out {
+        let ob = std.json.object()
+        ob.push("ok", std.json.Value.Bool { value: true })
+        ob.push("project_id", std.json.Value.Str { value: project_id.clone() })
+        ob.push("display_name", std.json.Value.Str { value: dname })
+        ob.push("service_usage_status", std.json.Value.Str { value: svcs_status })
+        ob.push("enabled_apis", std.json.Value.from_u64(svcs.len()))
+        ob.push("iam_bindings", std.json.Value.from_i64(iam_bindings))
+        ob.push("service_accounts", std.json.Value.from_u64(sas.len()))
+        ob.push("sa_user_keys", std.json.Value.from_i64(sa_user_keys))
+        ob.push("gcs_buckets", std.json.Value.from_u64(buckets.len()))
+        ob.push("gcs_public_buckets", std.json.Value.from_i64(pub_buckets))
+        ob.push("compute_vms", std.json.Value.from_i64(vms))
+        ob.push("compute_disks", std.json.Value.from_i64(disks))
+        ob.push("compute_snapshots", std.json.Value.from_i64(snaps))
+        ob.push("compute_addresses", std.json.Value.from_i64(ips))
+        ob.push("compute_firewalls", std.json.Value.from_i64(fws))
+        ob.push("gke_clusters", std.json.Value.from_i64(gke))
+        ob.push("sql_instances", std.json.Value.from_i64(sql))
+        ob.push("artifact_repos", std.json.Value.from_i64(ar))
+        ob.push("log_buckets", std.json.Value.from_i64(logs))
+        println_out(ob.finish().encode())
+    } else {
+        println_out("GCP Project: ${project_id} (${dname}) | enabled_apis=${svcs.len()} (${svcs_status})")
+        println_out("  IAM: bindings=${iam_bindings} service_accounts=${sas.len()} user_keys=${sa_user_keys}")
+        println_out("  Storage: buckets=${buckets.len()} (public=${pub_buckets}) | Logs: buckets=${logs}")
+        println_out("  Compute: vms=${vms} disks=${disks} snaps=${snaps} ips=${ips} firewalls=${fws}")
+        println_out("  Managed: gke=${gke} sql=${sql} artifact_repos=${ar}")
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let args = std.os.args()
+    match parse_args(args) {
+        .Version => { println_out(version_line()); 0 }
+        .Help => { println_out(help_text()); 0 }
+        .Guide => { println_out(guide_text()); 0 }
+        .Error { message, json_out } => emit_err(message, json_out)
+        .Projects { json_out } => {
+            try {
+                provide {
+                    gcp.transport.Native,
+                    gcp.transport.CurlTransport(gcp.transport.TransportConfig {}),
+                    gcp.transport.NativeJwtSigner,
+                } {
+                    let tok = gcp.auth.resolve_adc_token()?
+                    let cfg = gcp.core.Config { quota_project_id: .None }
+                    provide {
+                        gcp.core.TokenProvider.Static(tok),
+                        gcp.core.Call.Live(cfg),
+                    } {
+                        run_projects(json_out)?
+                    }
+                }
+            } catch {
+                err => emit_err(err.describe(), json_out)
+            }
+        }
+        .Probe { project_id, json_out } => {
+            try {
+                provide {
+                    gcp.transport.Native,
+                    gcp.transport.CurlTransport(gcp.transport.TransportConfig {}),
+                    gcp.transport.NativeJwtSigner,
+                } {
+                    let tok = gcp.auth.resolve_adc_token()?
+                    let cfg = gcp.core.Config { quota_project_id: .None }
+                    provide {
+                        gcp.core.TokenProvider.Static(tok),
+                        gcp.core.Call.Live(cfg),
+                    } {
+                        run_probe(project_id, json_out)
+                    }
+                }
+            } catch {
+                err => emit_err(err.describe(), json_out)
+            }
+        }
+    }
+}

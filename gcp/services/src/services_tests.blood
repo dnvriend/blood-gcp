@@ -1,0 +1,14 @@
+namespace gcp.services
+
+test "decode_or_err parses GCP Project and IamPolicy JSON" {
+    let p = decode_or_err<Project>(
+        r#"{"projectId":"demo-123","displayName":"Demo","state":"ACTIVE"}"#,
+        "test",
+    )?
+    assert (p.project_id ?? "") == "demo-123"
+    let pol = decode_or_err<IamPolicy>(
+        r#"{"bindings":[{"role":"roles/owner","members":["user:alice@example.com"]}]}"#,
+        "test",
+    )?
+    assert (pol.bindings ?? []).len() == 1u64
+}

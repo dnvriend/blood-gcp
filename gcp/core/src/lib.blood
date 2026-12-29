@@ -1,0 +1,288 @@
+/// Pure Blood core for blood-gcp (`caps: []`, zero I/O, zero unsafe).
+namespace gcp.core
+
+pub const SDK_NAME: str = "blood-gcp"
+pub const SDK_VERSION: str = "0.1.0"
+
+@derive(Eq, Copy)
+pub enum HttpMethod {
+    Get,
+    Head,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+@derive(Eq)
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+pub struct HttpRequest {
+    pub method: HttpMethod
+    pub url: str
+    pub headers: Vec<Header> = []
+    pub body: Vec<u8> = []
+}
+
+pub struct HttpResponse {
+    pub status: u16
+    pub headers: Vec<Header> = []
+    pub body: Vec<u8> = []
+}
+
+pub fn HttpResponse.body_text(resp: HttpResponse) -> str {
+    std.text.from_utf8_lossy(resp.body)
+}
+
+@derive(Eq, Copy)
+pub enum ErrorKind {
+    Service,
+    Auth,
+    Transport,
+    Timeout,
+    Config,
+}
+
+pub struct GcpError {
+    pub kind: ErrorKind
+    pub status: u16 = 0
+    pub code: str = ""
+    pub message: str = ""
+    pub retryable: bool = false
+}
+
+pub fn GcpError.describe(e: GcpError) -> str {
+    if e.status > 0 && !e.code.is_empty() {
+        return "${e.code} (HTTP ${e.status}): ${e.message}"
+    }
+    if !e.code.is_empty() {
+        return "${e.code}: ${e.message}"
+    }
+    e.message.clone()
+}
+
+pub fn GcpError.is_api_disabled(e: GcpError) -> bool {
+    let lower = ascii_lower(e.message)
+    e.code == "SERVICE_DISABLED"
+        || lower.contains("has not been used in project")
+        || lower.contains("it is disabled")
+        || lower.contains("api has not been used")
+        || lower.contains("service_disabled")
+}
+
+pub fn GcpError.is_permission_denied(e: GcpError) -> bool {
+    e.status == 403 || e.code == "PERMISSION_DENIED" || e.code == "UNAUTHENTICATED"
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    out.to_str() ?? s.clone()
+}
+
+@derive(std.Json, Default)
+priv struct GoogleErrInner {
+    @std.Json(rename: "code", omit_empty: true)
+    code: Option<i64> = .None
+    @std.Json(rename: "message", omit_empty: true)
+    message: Option<str> = .None
+    @std.Json(rename: "status", omit_empty: true)
+    status: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+priv struct GoogleErrEnvelope {
+    @std.Json(rename: "error", omit_empty: true)
+    error: Option<GoogleErrInner> = .None
+}
+
+pub fn parse_service_error(status: u16, body: [u8]) -> GcpError {
+    let text = std.text.from_utf8_lossy(body)
+    let retryable = status == 429 || status == 500 || status == 502 || status == 503 || status == 504
+    let decoded: Option<GoogleErrEnvelope> = try {
+        .Some(std.json.decode<GoogleErrEnvelope>(text)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    if decoded is .Some(env) {
+        if env.error is .Some(inner) {
+            let code = inner.status ?? "HTTP_${status}"
+            let msg = inner.message ?? text.clone()
+            return GcpError { kind: .Service, status, code, message: msg, retryable }
+        }
+    }
+    GcpError {
+        kind: .Service,
+        status,
+        code: "HTTP_${status}",
+        message: if text.len() > 300 { text[0..300].clone() } else { text },
+        retryable,
+    }
+}
+
+pub fn url_encode(s: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.with_capacity(s.len() * 2)
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let safe = (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || (b >= 48u8 && b <= 57u8)
+            || b == 45u8 || b == 95u8 || b == 46u8 || b == 126u8
+        if safe {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(hex.byte((b / 16u8).to_u64()))
+            out.push_byte(hex.byte((b % 16u8).to_u64()))
+        }
+        i = i + 1
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn base64url_encode(data: [u8]) -> str {
+    let table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    let out = std.bytes.Bytes.with_capacity(((data.len() + 2) / 3) * 4)
+    let i: u64 = 0
+    let n = data.len()
+    while i < n {
+        let b0 = data[i].to_u64()
+        let b1: u64 = if i + 1 < n { data[i + 1].to_u64() } else { 0 }
+        let b2: u64 = if i + 2 < n { data[i + 2].to_u64() } else { 0 }
+        let triple = (b0 * 65536) + (b1 * 256) + b2
+        out.push_byte(table.byte((triple / 262144) % 64))
+        out.push_byte(table.byte((triple / 4096) % 64))
+        if i + 1 < n {
+            out.push_byte(table.byte((triple / 64) % 64))
+        }
+        if i + 2 < n {
+            out.push_byte(table.byte(triple % 64))
+        }
+        i = i + 3
+    }
+    out.to_str() ?? ""
+}
+
+pub fn opt_str(opt: Option<str>, fallback: str) -> str {
+    match opt {
+        .Some(s) => s.clone()
+        .None => fallback.clone()
+    }
+}
+
+/// Low-level HTTP transport service (implemented by gcp.transport.CurlTransport).
+pub shareable service Transport {
+    fn send(req: HttpRequest) -> HttpResponse fails { GcpError }
+}
+
+/// Native RS256 RSA-SHA256 PKCS#8 PEM signer (implemented by gcp.transport.NativeJwtSigner).
+pub shareable service JwtSigner {
+    fn sign_rs256(private_key_pem: str, message: [u8]) -> Vec<u8> fails { GcpError }
+}
+
+/// OAuth2 Bearer access token with UTC Unix epoch expiry seconds.
+pub struct AccessToken {
+    pub token: str
+    pub expires_at_unix: i64 = 0
+    pub quota_project_id: Option<str> = .None
+}
+
+/// Source of OAuth2 Bearer tokens (implemented by gcp.auth.AdcTokenProvider or TokenProvider.Static).
+pub shareable service TokenProvider {
+    fn token() -> AccessToken fails { GcpError }
+}
+
+pub layer TokenProvider.Static(fixed: AccessToken): TokenProvider {
+    fn token() -> AccessToken fails { GcpError } {
+        fixed.clone()
+    }
+}
+
+@derive(Copy)
+pub struct RetryPolicy {
+    pub max_attempts: u32 = 3
+    pub base_delay_ms: u64 = 200
+}
+
+pub struct Config {
+    pub quota_project_id: Option<str> = .None
+    pub user_agent: str = "blood-gcp/0.1.0"
+    pub retry: RetryPolicy = RetryPolicy {}
+}
+
+/// High-level authenticated GCP REST call service.
+pub shareable service Call {
+    fn get_json(url: str) -> str fails { GcpError }
+    fn post_json(url: str, body_json: str) -> str fails { GcpError }
+}
+
+priv fn send_authenticated(
+    cfg: Config,
+    method: HttpMethod,
+    url: str,
+    body_json: Option<str>,
+) -> str needs { Transport, TokenProvider, std.sys.Clock } fails { GcpError } {
+    let tok = TokenProvider.token()?
+    let qproj: Option<str> = cfg.quota_project_id.clone()
+    let attempt: u32 = 0
+    let max_att = if cfg.retry.max_attempts == 0 { 1u32 } else { cfg.retry.max_attempts }
+    loop {
+        let headers: Vec<Header> = [
+            Header { name: "Authorization", value: "Bearer ${tok.token}" }
+            Header { name: "Accept", value: "application/json" }
+            Header { name: "User-Agent", value: cfg.user_agent.clone() }
+        ]
+        if qproj is .Some(qp) {
+            if !qp.is_empty() {
+                headers.push(Header { name: "x-goog-user-project", value: qp.clone() })
+            }
+        }
+        let body: Vec<u8> = match body_json {
+            .Some(j) => {
+                headers.push(Header { name: "Content-Type", value: "application/json" })
+                std.bytes.of_str(j)
+            }
+            .None => []
+        }
+        let req = HttpRequest { method, url: url.clone(), headers, body }
+        let res = try {
+            let resp = Transport.send(req)?
+            if resp.status >= 200u16 && resp.status < 300u16 {
+                return resp.body_text()
+            }
+            fail parse_service_error(resp.status, resp.body)
+        } catch {
+            err => err
+        }
+        attempt = attempt + 1u32
+        if !res.retryable || attempt >= max_att {
+            fail res
+        }
+        let wait_ms = cfg.retry.base_delay_ms * attempt.to_u64()
+        std.sys.Clock.sleep(std.time.Duration { ns: (wait_ms * 1_000_000).to_i64() })
+    }
+}
+
+pub layer Call.Live(cfg: Config): Call needs { Transport, TokenProvider, std.sys.Clock } {
+    fn get_json(url: str) -> str fails { GcpError } {
+        send_authenticated(cfg, .Get, url, .None)?
+    }
+
+    fn post_json(url: str, body_json: str) -> str fails { GcpError } {
+        send_authenticated(cfg, .Post, url, .Some(body_json.clone()))?
+    }
+}

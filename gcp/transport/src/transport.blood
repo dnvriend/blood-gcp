@@ -1,0 +1,201 @@
+/// Native libcurl HTTP/2+TLS transport and RS256 JWT signer for blood-gcp.
+namespace gcp.transport
+
+priv const ERR_OK: i32 = 0
+priv const ERR_INVALID: i32 = -1
+priv const ERR_TIMEOUT: i32 = -2
+priv const ERR_CONNECT: i32 = -3
+priv const ERR_TLS: i32 = -4
+priv const ERR_TOO_LARGE: i32 = -5
+priv const ERR_OOM: i32 = -7
+
+@derive(Eq, Copy)
+pub struct TransportConfig {
+    pub connect_timeout_ms: u32 = 10_000
+    pub total_timeout_ms: u32 = 30_000
+    pub max_response_bytes: u64 = 16_777_216
+    pub verify_tls: bool = true
+}
+
+pub shareable extern service Native {
+    priv fn http_send(
+        method: [u8],
+        url: [u8],
+        headers: [u8],
+        body: [u8],
+        connect_timeout_ms: u32,
+        total_timeout_ms: u32,
+        max_response_bytes: u64,
+        verify_tls: u32,
+    ) -> u64 = "blood_gcp_http_send"
+
+    priv fn response_err_code(handle: u64) -> i32 = "blood_gcp_response_err_code"
+    priv fn response_status(handle: u64) -> u16 = "blood_gcp_response_status"
+    priv fn response_err_msg_len(handle: u64) -> std.ffi.CSize = "blood_gcp_response_err_msg_len"
+    priv fn response_copy_err_msg(handle: u64, mut dst: [u8]) -> std.ffi.CSize = "blood_gcp_response_copy_err_msg"
+    priv fn response_headers_len(handle: u64) -> std.ffi.CSize = "blood_gcp_response_headers_len"
+    priv fn response_copy_headers(handle: u64, mut dst: [u8]) -> std.ffi.CSize = "blood_gcp_response_copy_headers"
+    priv fn response_body_len(handle: u64) -> std.ffi.CSize = "blood_gcp_response_body_len"
+    priv fn response_copy_body(handle: u64, mut dst: [u8]) -> std.ffi.CSize = "blood_gcp_response_copy_body"
+    priv fn response_free(handle: u64) = "blood_gcp_response_free"
+
+    priv fn rs256_sign(
+        pem: [u8],
+        msg: [u8],
+        mut out_sig: [u8],
+        mut out_len: std.ffi.CSize,
+    ) -> i32 = "blood_gcp_rs256_sign"
+}
+
+priv fn method_str(m: gcp.core.HttpMethod) -> str {
+    match m {
+        .Get => "GET"
+        .Head => "HEAD"
+        .Post => "POST"
+        .Put => "PUT"
+        .Patch => "PATCH"
+        .Delete => "DELETE"
+    }
+}
+
+priv fn encode_headers(headers: [gcp.core.Header]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for h in headers {
+        let nb = std.bytes.of_str(h.name)
+        let vb = std.bytes.of_str(h.value)
+        out.push_u32_le(nb.len().to_u32())
+        out.push_bytes(nb)
+        out.push_u32_le(vb.len().to_u32())
+        out.push_bytes(vb)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn read_u32_le(buf: [u8], off: u64) -> u64 {
+    buf[off].to_u64()
+        + buf[off + 1].to_u64() * 256
+        + buf[off + 2].to_u64() * 65536
+        + buf[off + 3].to_u64() * 16777216
+}
+
+priv fn decode_headers(buf: [u8]) -> Vec<gcp.core.Header> {
+    let out: Vec<gcp.core.Header> = []
+    let off: u64 = 0
+    while off + 4 <= buf.len() {
+        let nlen = read_u32_le(buf, off)
+        off = off + 4
+        if off + nlen + 4 > buf.len() { break }
+        let name = std.text.from_utf8_lossy(buf[off..(off + nlen)])
+        off = off + nlen
+        let vlen = read_u32_le(buf, off)
+        off = off + 4
+        if off + vlen > buf.len() { break }
+        let value = std.text.from_utf8_lossy(buf[off..(off + vlen)])
+        off = off + vlen
+        if !name.is_empty() {
+            out.push(gcp.core.Header { name, value })
+        }
+    }
+    out
+}
+
+priv fn map_transport_err(code: i32, msg: str) -> gcp.core.GcpError {
+    let detail = if msg.is_empty() { "HTTP transport error (${code})" } else { msg.clone() }
+    if code == ERR_INVALID {
+        return gcp.core.GcpError { kind: .Config, code: "INVALID_REQUEST", message: detail }
+    }
+    if code == ERR_TIMEOUT {
+        return gcp.core.GcpError { kind: .Timeout, code: "TIMEOUT", message: detail, retryable: true }
+    }
+    if code == ERR_CONNECT {
+        return gcp.core.GcpError { kind: .Transport, code: "CONNECT_ERROR", message: detail, retryable: true }
+    }
+    if code == ERR_TLS {
+        return gcp.core.GcpError { kind: .Transport, code: "TLS_ERROR", message: detail }
+    }
+    if code == ERR_TOO_LARGE {
+        return gcp.core.GcpError { kind: .Transport, code: "RESPONSE_TOO_LARGE", message: detail }
+    }
+    if code == ERR_OOM {
+        return gcp.core.GcpError { kind: .Transport, code: "OUT_OF_MEMORY", message: detail }
+    }
+    gcp.core.GcpError { kind: .Transport, code: "TRANSPORT_ERROR", message: detail, retryable: true }
+}
+
+pub layer CurlTransport(cfg: TransportConfig): gcp.core.Transport needs { Native } {
+    fn send(req: gcp.core.HttpRequest) -> gcp.core.HttpResponse fails { gcp.core.GcpError } {
+        let m_bytes = std.bytes.of_str(method_str(req.method))
+        let u_bytes = std.bytes.of_str(req.url)
+        let h_bytes = encode_headers(req.headers)
+        let verify_flag: u32 = if cfg.verify_tls { 1u32 } else { 0u32 }
+        let handle = Native.http_send(
+            m_bytes,
+            u_bytes,
+            h_bytes,
+            req.body,
+            cfg.connect_timeout_ms,
+            cfg.total_timeout_ms,
+            cfg.max_response_bytes,
+            verify_flag,
+        )
+        if handle == 0 {
+            fail gcp.core.GcpError { kind: .Transport, code: "OUT_OF_MEMORY", message: "failed to allocate HTTP response" }
+        }
+        defer Native.response_free(handle)
+
+        let rc = Native.response_err_code(handle)
+        if rc != ERR_OK {
+            let mlen = Native.response_err_msg_len(handle).to_u64()
+            let msg = if mlen > 0 {
+                let buf = std.Vec.zeroed_u8(mlen)
+                let n = Native.response_copy_err_msg(handle, mut buf.slice_mut(0, mlen)).to_u64()
+                std.text.from_utf8_lossy(buf[0..n])
+            } else {
+                ""
+            }
+            fail map_transport_err(rc, msg)
+        }
+
+        let status = Native.response_status(handle)
+        let hlen = Native.response_headers_len(handle).to_u64()
+        let hdrs: Vec<gcp.core.Header> = if hlen > 0 {
+            let hbuf = std.Vec.zeroed_u8(hlen)
+            let n = Native.response_copy_headers(handle, mut hbuf.slice_mut(0, hlen)).to_u64()
+            decode_headers(hbuf[0..n])
+        } else {
+            []
+        }
+        let blen = Native.response_body_len(handle).to_u64()
+        let body: Vec<u8> = if blen > 0 {
+            let bbuf = std.Vec.zeroed_u8(blen)
+            let n = Native.response_copy_body(handle, mut bbuf.slice_mut(0, blen)).to_u64()
+            bbuf.truncate(n)
+            bbuf
+        } else {
+            []
+        }
+        gcp.core.HttpResponse { status, headers: hdrs, body }
+    }
+}
+
+pub layer NativeJwtSigner: gcp.core.JwtSigner needs { Native } {
+    fn sign_rs256(private_key_pem: str, message: [u8]) -> Vec<u8> fails { gcp.core.GcpError } {
+        let sig = std.Vec.zeroed_u8(1024)
+        let out_len = std.ffi.CSize.from_u64(0)
+        let rc = Native.rs256_sign(
+            std.bytes.of_str(private_key_pem),
+            message,
+            mut sig.slice_mut(0, 1024),
+            mut out_len,
+        )
+        if rc != ERR_OK {
+            fail gcp.core.GcpError {
+                kind: .Auth,
+                code: "JWT_SIGN_FAILED",
+                message: "RS256 native signature failed (code ${rc})",
+            }
+        }
+        sig.truncate(out_len.to_u64())
+        sig
+    }
+}

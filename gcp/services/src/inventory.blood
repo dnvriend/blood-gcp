@@ -1,0 +1,187 @@
+/// Typed GCP REST clients for IAM, Cloud Storage, Compute Engine, GKE, Cloud SQL,
+/// Artifact Registry, and Cloud Logging (`caps: []`, pure Blood).
+namespace gcp.services
+
+// ---- IAM v1 ----
+@derive(std.Json, Default)
+pub struct ServiceAccount {
+    @std.Json(rename: "name", omit_empty: true)
+    pub name: Option<str> = .None
+    @std.Json(rename: "email", omit_empty: true)
+    pub email: Option<str> = .None
+    @std.Json(rename: "displayName", omit_empty: true)
+    pub display_name: Option<str> = .None
+    @std.Json(rename: "disabled", omit_empty: true)
+    pub disabled: Option<bool> = .None
+}
+
+@derive(std.Json, Default)
+priv struct ListServiceAccountsResponse {
+    @std.Json(rename: "accounts", omit_empty: true)
+    accounts: Option<Vec<ServiceAccount>> = .None
+}
+
+@derive(std.Json, Default)
+pub struct ServiceAccountKey {
+    @std.Json(rename: "name", omit_empty: true)
+    pub name: Option<str> = .None
+    @std.Json(rename: "keyType", omit_empty: true)
+    pub key_type: Option<str> = .None
+    @std.Json(rename: "validAfterTime", omit_empty: true)
+    pub valid_after_time: Option<str> = .None
+    @std.Json(rename: "disabled", omit_empty: true)
+    pub disabled: Option<bool> = .None
+}
+
+@derive(std.Json, Default)
+priv struct ListSaKeysResponse {
+    @std.Json(rename: "keys", omit_empty: true)
+    keys: Option<Vec<ServiceAccountKey>> = .None
+}
+
+pub fn list_service_accounts(project_id: str) -> Vec<ServiceAccount> needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let url = "https://iam.googleapis.com/v1/projects/${gcp.core.url_encode(project_id)}/serviceAccounts?pageSize=100"
+    let body = gcp.core.Call.get_json(url)?
+    let parsed = decode_or_err<ListServiceAccountsResponse>(body, "list_service_accounts")?
+    parsed.accounts ?? []
+}
+
+pub fn list_service_account_keys(sa_resource_name: str) -> Vec<ServiceAccountKey> needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let url = "https://iam.googleapis.com/v1/${sa_resource_name}/keys?keyTypes=USER_MANAGED"
+    let body = gcp.core.Call.get_json(url)?
+    let parsed = decode_or_err<ListSaKeysResponse>(body, "list_service_account_keys")?
+    parsed.keys ?? []
+}
+
+// ---- Cloud Storage v1 ----
+@derive(std.Json, Default, Copy)
+pub struct BucketVersioning {
+    @std.Json(rename: "enabled", omit_empty: true)
+    pub enabled: Option<bool> = .None
+}
+
+@derive(std.Json, Default)
+pub struct BucketIamConfig {
+    @std.Json(rename: "publicAccessPrevention", omit_empty: true)
+    pub public_access_prevention: Option<str> = .None
+}
+
+@derive(std.Json, Default, Copy)
+pub struct BucketSoftDelete {
+    @std.Json(rename: "retentionDurationSeconds", omit_empty: true)
+    pub retention_duration_seconds: Option<i64> = .None
+}
+
+@derive(std.Json, Default)
+pub struct BucketLogging {
+    @std.Json(rename: "logBucket", omit_empty: true)
+    pub log_bucket: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+pub struct BucketLifecycle {
+    @std.Json(rename: "rule", omit_empty: true)
+    pub rules: Option<Vec<std.json.Value>> = .None
+}
+
+@derive(std.Json, Default)
+pub struct StorageBucket {
+    @std.Json(rename: "id", omit_empty: true)
+    pub id: Option<str> = .None
+    @std.Json(rename: "name", omit_empty: true)
+    pub name: Option<str> = .None
+    @std.Json(rename: "location", omit_empty: true)
+    pub location: Option<str> = .None
+    @std.Json(rename: "timeCreated", omit_empty: true)
+    pub time_created: Option<str> = .None
+    @std.Json(rename: "labels", omit_empty: true)
+    pub labels: Option<std.json.Value> = .None
+    @std.Json(rename: "versioning", omit_empty: true)
+    pub versioning: Option<BucketVersioning> = .None
+    @std.Json(rename: "iamConfiguration", omit_empty: true)
+    pub iam_configuration: Option<BucketIamConfig> = .None
+    @std.Json(rename: "softDeletePolicy", omit_empty: true)
+    pub soft_delete_policy: Option<BucketSoftDelete> = .None
+    @std.Json(rename: "logging", omit_empty: true)
+    pub logging: Option<BucketLogging> = .None
+    @std.Json(rename: "lifecycle", omit_empty: true)
+    pub lifecycle: Option<BucketLifecycle> = .None
+}
+
+@derive(std.Json, Default)
+priv struct ListBucketsResponse {
+    @std.Json(rename: "items", omit_empty: true)
+    items: Option<Vec<StorageBucket>> = .None
+}
+
+pub fn list_buckets(project_id: str) -> Vec<StorageBucket> needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let url = "https://storage.googleapis.com/storage/v1/b?project=${gcp.core.url_encode(project_id)}&maxResults=200"
+    let body = gcp.core.Call.get_json(url)?
+    let parsed = decode_or_err<ListBucketsResponse>(body, "list_buckets")?
+    parsed.items ?? []
+}
+
+pub fn get_bucket_iam_policy(bucket_name: str) -> IamPolicy needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let url = "https://storage.googleapis.com/storage/v1/b/${gcp.core.url_encode(bucket_name)}/iam"
+    let body = gcp.core.Call.get_json(url)?
+    decode_or_err<IamPolicy>(body, "get_bucket_iam_policy")?
+}
+
+// ---- Compute Engine v1 (raw JSON aggregated responses for full zone/region coverage) ----
+pub fn list_compute_instances_raw(project_id: str) -> std.json.Value needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let url = "https://compute.googleapis.com/compute/v1/projects/${gcp.core.url_encode(project_id)}/aggregated/instances?maxResults=500"
+    let body = gcp.core.Call.get_json(url)?
+    decode_or_err<std.json.Value>(body, "compute.instances.aggregatedList")?
+}
+
+pub fn list_compute_disks_raw(project_id: str) -> std.json.Value needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let url = "https://compute.googleapis.com/compute/v1/projects/${gcp.core.url_encode(project_id)}/aggregated/disks?maxResults=500"
+    let body = gcp.core.Call.get_json(url)?
+    decode_or_err<std.json.Value>(body, "compute.disks.aggregatedList")?
+}
+
+pub fn list_compute_snapshots_raw(project_id: str) -> std.json.Value needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let url = "https://compute.googleapis.com/compute/v1/projects/${gcp.core.url_encode(project_id)}/global/snapshots?maxResults=500"
+    let body = gcp.core.Call.get_json(url)?
+    decode_or_err<std.json.Value>(body, "compute.snapshots.list")?
+}
+
+pub fn list_compute_addresses_raw(project_id: str) -> std.json.Value needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let url = "https://compute.googleapis.com/compute/v1/projects/${gcp.core.url_encode(project_id)}/aggregated/addresses?maxResults=500"
+    let body = gcp.core.Call.get_json(url)?
+    decode_or_err<std.json.Value>(body, "compute.addresses.aggregatedList")?
+}
+
+pub fn list_compute_firewalls_raw(project_id: str) -> std.json.Value needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let url = "https://compute.googleapis.com/compute/v1/projects/${gcp.core.url_encode(project_id)}/global/firewalls?maxResults=500"
+    let body = gcp.core.Call.get_json(url)?
+    decode_or_err<std.json.Value>(body, "compute.firewalls.list")?
+}
+
+// ---- GKE Container v1 ----
+pub fn list_gke_clusters_raw(project_id: str) -> std.json.Value needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let url = "https://container.googleapis.com/v1/projects/${gcp.core.url_encode(project_id)}/locations/-/clusters"
+    let body = gcp.core.Call.get_json(url)?
+    decode_or_err<std.json.Value>(body, "container.clusters.list")?
+}
+
+// ---- Cloud SQL Admin v1 ----
+pub fn list_sql_instances_raw(project_id: str) -> std.json.Value needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let url = "https://sqladmin.googleapis.com/v1/projects/${gcp.core.url_encode(project_id)}/instances"
+    let body = gcp.core.Call.get_json(url)?
+    decode_or_err<std.json.Value>(body, "sqladmin.instances.list")?
+}
+
+// ---- Artifact Registry v1 ----
+pub fn list_artifact_repos_raw(project_id: str) -> std.json.Value needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let url = "https://artifactregistry.googleapis.com/v1/projects/${gcp.core.url_encode(project_id)}/locations/-/repositories?pageSize=200"
+    let body = gcp.core.Call.get_json(url)?
+    decode_or_err<std.json.Value>(body, "artifactregistry.repositories.list")?
+}
+
+// ---- Cloud Logging v2 ----
+pub fn list_log_buckets_raw(project_id: str) -> std.json.Value needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let url = "https://logging.googleapis.com/v2/projects/${gcp.core.url_encode(project_id)}/locations/-/buckets?pageSize=200"
+    let body = gcp.core.Call.get_json(url)?
+    decode_or_err<std.json.Value>(body, "logging.buckets.list")?
+}

@@ -1,0 +1,19 @@
+namespace gcp.auth
+
+test "build_jwt_signing_input creates valid base64url header.claims" {
+    let inp = build_jwt_signing_input(
+        "sa@demo.iam.gserviceaccount.com",
+        "https://oauth2.googleapis.com/token",
+        "https://www.googleapis.com/auth/cloud-platform",
+        1_700_000_000,
+    )
+    let parts = inp.split(".")
+    assert parts.len() == 2u64
+    assert parts[0] == "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9"
+    assert !parts[1].is_empty()
+}
+
+test "build_refresh_form_body url-encodes credentials cleanly" {
+    let form = build_refresh_form_body("id+1", "sec/2", "tok 3")
+    assert form == "grant_type=refresh_token&client_id=id%2B1&client_secret=sec%2F2&refresh_token=tok%203"
+}

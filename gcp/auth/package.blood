@@ -1,0 +1,10 @@
+Package {
+    name: "gcp.auth"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Env, .Fs, .Clock]
+    test_caps: []
+    deps: [
+        Dep { name: "gcp.core", caps: [] }
+    ]
+}

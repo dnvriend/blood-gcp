@@ -1,0 +1,18 @@
+namespace bgcp_cli
+
+test "parse_args parses version, help, projects, and probe" {
+    assert version_line() == "blood-gcp 0.1.0"
+    assert help_text().contains("bgcp probe")
+    assert guide_text().contains("AUTH CHAIN")
+    match parse_args(["probe", "--project", "demo-1", "--json"]) {
+        .Probe { project_id, json_out } => {
+            assert project_id == "demo-1"
+            assert json_out
+        }
+        .Version => assert false
+        .Help => assert false
+        .Guide => assert false
+        .Projects { .. } => assert false
+        .Error { .. } => assert false
+    }
+}

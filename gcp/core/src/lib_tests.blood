@@ -1,0 +1,18 @@
+namespace gcp.core
+
+test "parse_service_error extracts Google status, code, and retryability" {
+    let body = std.bytes.of_str(r#"{"error":{"code":403,"message":"Compute Engine API has not been used in project demo or it is disabled.","status":"PERMISSION_DENIED"}}"#)
+    let err = parse_service_error(403u16, body)
+    assert err.code == "PERMISSION_DENIED"
+    assert err.is_api_disabled()
+    assert err.is_permission_denied()
+    assert !err.retryable
+
+    let rate = parse_service_error(429u16, std.bytes.of_str(r#"{"error":{"code":429,"message":"quota exceeded","status":"RESOURCE_EXHAUSTED"}}"#))
+    assert rate.retryable
+}
+
+test "url_encode and base64url_encode produce RFC-compliant output" {
+    assert url_encode("a b/c+d") == "a%20b%2Fc%2Bd"
+    assert base64url_encode(std.bytes.of_str("{\"alg\":\"RS256\"}")) == "eyJhbGciOiJSUzI1NiJ9"
+}

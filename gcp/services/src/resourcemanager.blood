@@ -1,0 +1,155 @@
+/// Cloud Resource Manager v3 & Service Usage v1 typed clients (pure Blood, caps: []).
+namespace gcp.services
+
+@derive(std.Json, Default)
+pub struct Project {
+    @std.Json(rename: "name", omit_empty: true)
+    pub name: Option<str> = .None
+    @std.Json(rename: "projectId", omit_empty: true)
+    pub project_id: Option<str> = .None
+    @std.Json(rename: "displayName", omit_empty: true)
+    pub display_name: Option<str> = .None
+    @std.Json(rename: "state", omit_empty: true)
+    pub state: Option<str> = .None
+    @std.Json(rename: "parent", omit_empty: true)
+    pub parent: Option<str> = .None
+    @std.Json(rename: "createTime", omit_empty: true)
+    pub create_time: Option<str> = .None
+    @std.Json(rename: "labels", omit_empty: true)
+    pub labels: Option<std.json.Value> = .None
+}
+
+@derive(std.Json, Default)
+priv struct SearchProjectsResponse {
+    @std.Json(rename: "projects", omit_empty: true)
+    projects: Option<Vec<Project>> = .None
+    @std.Json(rename: "nextPageToken", omit_empty: true)
+    next_page_token: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+pub struct IamBinding {
+    @std.Json(rename: "role", omit_empty: true)
+    pub role: Option<str> = .None
+    @std.Json(rename: "members", omit_empty: true)
+    pub members: Option<Vec<str>> = .None
+}
+
+@derive(std.Json, Default)
+pub struct IamPolicy {
+    @std.Json(rename: "bindings", omit_empty: true)
+    pub bindings: Option<Vec<IamBinding>> = .None
+}
+
+@derive(std.Json, Default)
+pub struct ServiceConfig {
+    @std.Json(rename: "name", omit_empty: true)
+    pub name: Option<str> = .None
+    @std.Json(rename: "title", omit_empty: true)
+    pub title: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+pub struct EnabledService {
+    @std.Json(rename: "name", omit_empty: true)
+    pub name: Option<str> = .None
+    @std.Json(rename: "state", omit_empty: true)
+    pub state: Option<str> = .None
+    @std.Json(rename: "config", omit_empty: true)
+    pub config: Option<ServiceConfig> = .None
+}
+
+@derive(std.Json, Default)
+priv struct ListServicesResponse {
+    @std.Json(rename: "services", omit_empty: true)
+    services: Option<Vec<EnabledService>> = .None
+    @std.Json(rename: "nextPageToken", omit_empty: true)
+    next_page_token: Option<str> = .None
+}
+
+pub fn decode_or_err<T: std.Json>(body: str, ctx: str) -> T fails { gcp.core.GcpError } {
+    try {
+        std.json.decode<T>(body)?
+    } catch {
+        err => fail gcp.core.GcpError {
+            kind: .Service,
+            code: "INVALID_JSON",
+            message: "${ctx}: ${err}",
+        }
+    }
+}
+
+pub fn search_projects() -> Vec<Project> needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let all: Vec<Project> = []
+    let token: Option<str> = .None
+    let page: i64 = 0
+    while page < 10 {
+        let base = "https://cloudresourcemanager.googleapis.com/v3/projects:search?pageSize=100"
+        let url = match token {
+            .Some(t) => "${base}&pageToken=${gcp.core.url_encode(t)}"
+            .None => base
+        }
+        let body = gcp.core.Call.get_json(url)?
+        let parsed = decode_or_err<SearchProjectsResponse>(body, "search_projects")?
+        for p in parsed.projects ?? [] {
+            all.push(p.clone())
+        }
+        if parsed.next_page_token is .Some(nt) {
+            if nt.is_empty() { break }
+            token = .Some(nt)
+        } else {
+            break
+        }
+        page = page + 1
+    }
+    all
+}
+
+pub fn get_project(project_id: str) -> Project needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let url = "https://cloudresourcemanager.googleapis.com/v3/projects/${gcp.core.url_encode(project_id)}"
+    let body = gcp.core.Call.get_json(url)?
+    decode_or_err<Project>(body, "get_project")?
+}
+
+pub fn get_project_iam_policy(project_id: str) -> IamPolicy needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let url = "https://cloudresourcemanager.googleapis.com/v3/projects/${gcp.core.url_encode(project_id)}:getIamPolicy"
+    let body = gcp.core.Call.post_json(url, r#"{"options":{"requestedPolicyVersion":3}}"#)?
+    decode_or_err<IamPolicy>(body, "get_project_iam_policy")?
+}
+
+pub fn list_enabled_services(project_id: str) -> Vec<str> needs { gcp.core.Call } fails { gcp.core.GcpError } {
+    let names: Vec<str> = []
+    let token: Option<str> = .None
+    let page: i64 = 0
+    while page < 10 {
+        let base = "https://serviceusage.googleapis.com/v1/projects/${gcp.core.url_encode(project_id)}/services?filter=state:ENABLED&pageSize=200"
+        let url = match token {
+            .Some(t) => "${base}&pageToken=${gcp.core.url_encode(t)}"
+            .None => base
+        }
+        let body = gcp.core.Call.get_json(url)?
+        let parsed = decode_or_err<ListServicesResponse>(body, "list_enabled_services")?
+        for svc in parsed.services ?? [] {
+            let api_name = match svc.config {
+                .Some(cfg) => gcp.core.opt_str(cfg.name, "")
+                .None => ""
+            }
+            if !api_name.is_empty() {
+                names.push(api_name)
+            } else if svc.name is .Some(full) {
+                let parts = full.split("/services/")
+                if parts.len() > 1 {
+                    names.push(parts[1].clone())
+                }
+            }
+        }
+        if parsed.next_page_token is .Some(nt) {
+            if nt.is_empty() { break }
+            token = .Some(nt)
+        } else {
+            break
+        }
+        page = page + 1
+    }
+    names
+}

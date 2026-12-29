@@ -1,0 +1,10 @@
+Package {
+    name: "gcp.services"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "gcp.core", caps: [] }
+    ]
+}

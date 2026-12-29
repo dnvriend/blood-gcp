@@ -1,0 +1,24 @@
+/// Native C11 libcurl HTTP/2+TLS transport and RS256 JWT signer for blood-gcp.
+/// Zero Homebrew dependencies on macOS (system libcurl + Security.framework); OpenSSL + libcurl on Linux.
+Package {
+    name: "gcp.transport"
+    version: "0.1.0"
+    src: "src"
+    deps: [
+        Dep { name: "gcp.core", caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["blood_gcp_*"]
+        linux: Link {
+            c_sources: ["c/blood_gcp_native.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
+            libs: ["curl", "crypto", "pthread"]
+        }
+        macos: Link {
+            c_sources: ["c/blood_gcp_native.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
+            libs: ["curl"]
+            frameworks: ["Security", "CoreFoundation"]
+        }
+    }
+}

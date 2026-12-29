@@ -1,0 +1,221 @@
+/// Google Application Default Credentials (ADC) in pure Blood `0.0.26`.
+/// Supports env OAuth token, Service Account RS256 JWT exchange, authorized_user refresh_token
+/// exchange (~/.config/gcloud/application_default_credentials.json), and GCE Metadata Server.
+namespace gcp.auth
+
+priv const DEFAULT_SCOPE: str = "https://www.googleapis.com/auth/cloud-platform"
+priv const DEFAULT_TOKEN_URI: str = "https://oauth2.googleapis.com/token"
+priv const GCE_METADATA_TOKEN_URL: str = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+
+@derive(std.Json, Default)
+pub struct AdcFile {
+    @std.Json(rename: "type", omit_empty: true)
+    pub cred_type: Option<str> = .None
+    @std.Json(rename: "client_id", omit_empty: true)
+    pub client_id: Option<str> = .None
+    @std.Json(rename: "client_secret", omit_empty: true)
+    pub client_secret: Option<str> = .None
+    @std.Json(rename: "refresh_token", omit_empty: true)
+    pub refresh_token: Option<str> = .None
+    @std.Json(rename: "quota_project_id", omit_empty: true)
+    pub quota_project_id: Option<str> = .None
+    @std.Json(rename: "client_email", omit_empty: true)
+    pub client_email: Option<str> = .None
+    @std.Json(rename: "private_key", omit_empty: true)
+    pub private_key: Option<str> = .None
+    @std.Json(rename: "token_uri", omit_empty: true)
+    pub token_uri: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+priv struct OAuthTokenResponse {
+    @std.Json(rename: "access_token", omit_empty: true)
+    access_token: Option<str> = .None
+    @std.Json(rename: "expires_in", omit_empty: true)
+    expires_in: Option<i64> = .None
+}
+
+pub fn build_jwt_signing_input(client_email: str, token_uri: str, scope: str, now_unix: i64) -> str {
+    let hdr_obj = std.json.object()
+    hdr_obj.push("alg", std.json.Value.Str { value: "RS256" })
+    hdr_obj.push("typ", std.json.Value.Str { value: "JWT" })
+    let hdr_b64 = gcp.core.base64url_encode(std.bytes.of_str(hdr_obj.finish().encode()))
+
+    let clm = std.json.object()
+    clm.push("iss", std.json.Value.Str { value: client_email.clone() })
+    clm.push("scope", std.json.Value.Str { value: scope.clone() })
+    clm.push("aud", std.json.Value.Str { value: token_uri.clone() })
+    clm.push("iat", std.json.Value.from_i64(now_unix))
+    clm.push("exp", std.json.Value.from_i64(now_unix + 3600))
+    let clm_b64 = gcp.core.base64url_encode(std.bytes.of_str(clm.finish().encode()))
+    "${hdr_b64}.${clm_b64}"
+}
+
+pub fn build_refresh_form_body(client_id: str, client_secret: str, refresh_token: str) -> str {
+    let cid = gcp.core.url_encode(client_id)
+    let csec = gcp.core.url_encode(client_secret)
+    let rtok = gcp.core.url_encode(refresh_token)
+    "grant_type=refresh_token&client_id=${cid}&client_secret=${csec}&refresh_token=${rtok}"
+}
+
+priv fn exchange_form_token(
+    token_uri: str,
+    form_body: str,
+    quota_project_id: Option<str>,
+    now_unix: i64,
+) -> gcp.core.AccessToken needs { gcp.core.Transport } fails { gcp.core.GcpError } {
+    let req = gcp.core.HttpRequest {
+        method: .Post,
+        url: token_uri.clone(),
+        headers: [
+            gcp.core.Header { name: "Content-Type", value: "application/x-www-form-urlencoded" }
+            gcp.core.Header { name: "Accept", value: "application/json" }
+        ],
+        body: std.bytes.of_str(form_body),
+    }
+    let resp = gcp.core.Transport.send(req)?
+    if resp.status < 200u16 || resp.status >= 300u16 {
+        let err = gcp.core.parse_service_error(resp.status, resp.body)
+        fail gcp.core.GcpError {
+            kind: .Auth,
+            status: err.status,
+            code: err.code,
+            message: "OAuth2 token exchange failed: ${err.message}",
+        }
+    }
+    let text = resp.body_text()
+    let parsed = try {
+        std.json.decode<OAuthTokenResponse>(text)?
+    } catch {
+        err => fail gcp.core.GcpError {
+            kind: .Auth,
+            code: "INVALID_TOKEN_JSON",
+            message: "failed to decode OAuth2 token response: ${err}",
+        }
+    }
+    let .Some(tok) = parsed.access_token else {
+        fail gcp.core.GcpError {
+            kind: .Auth,
+            code: "EMPTY_ACCESS_TOKEN",
+            message: "OAuth2 token endpoint returned no access_token",
+        }
+    }
+    let exp = now_unix + (parsed.expires_in ?? 3600)
+    gcp.core.AccessToken { token: tok, expires_at_unix: exp, quota_project_id: quota_project_id.clone() }
+}
+
+priv fn resolve_from_adc_file(path: str, now_unix: i64) -> gcp.core.AccessToken needs {
+    std.sys.Fs,
+    gcp.core.Transport,
+    gcp.core.JwtSigner,
+} fails { gcp.core.GcpError } {
+    let raw = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => fail gcp.core.GcpError {
+            kind: .Auth,
+            code: "ADC_READ_FAILED",
+            message: "failed to read ADC file `${path}`",
+        }
+        std.Malformed { .. } => fail gcp.core.GcpError {
+            kind: .Auth,
+            code: "ADC_ENCODING_FAILED",
+            message: "ADC file `${path}` is not valid UTF-8",
+        }
+    }
+    let adc = try {
+        std.json.decode<AdcFile>(raw)?
+    } catch {
+        err => fail gcp.core.GcpError {
+            kind: .Auth,
+            code: "ADC_PARSE_FAILED",
+            message: "failed to parse ADC JSON `${path}`: ${err}",
+        }
+    }
+    let ctype = adc.cred_type ?? ""
+    if ctype == "authorized_user" {
+        let cid = gcp.core.opt_str(adc.client_id, "")
+        let csec = gcp.core.opt_str(adc.client_secret, "")
+        let rtok = gcp.core.opt_str(adc.refresh_token, "")
+        if cid.is_empty() || rtok.is_empty() {
+            fail gcp.core.GcpError { kind: .Auth, code: "ADC_INCOMPLETE", message: "authorized_user ADC missing client_id or refresh_token" }
+        }
+        let form = build_refresh_form_body(cid, csec, rtok)
+        return exchange_form_token(DEFAULT_TOKEN_URI, form, adc.quota_project_id, now_unix)?
+    }
+    if ctype == "service_account" {
+        let email = gcp.core.opt_str(adc.client_email, "")
+        let pem = gcp.core.opt_str(adc.private_key, "")
+        let token_uri = gcp.core.opt_str(adc.token_uri, DEFAULT_TOKEN_URI)
+        if email.is_empty() || pem.is_empty() {
+            fail gcp.core.GcpError { kind: .Auth, code: "ADC_INCOMPLETE", message: "service_account ADC missing client_email or private_key" }
+        }
+        let signing_input = build_jwt_signing_input(email, token_uri, DEFAULT_SCOPE, now_unix)
+        let sig_bytes = gcp.core.JwtSigner.sign_rs256(pem, std.bytes.of_str(signing_input))?
+        let sig_b64 = gcp.core.base64url_encode(sig_bytes)
+        let assertion = "${signing_input}.${sig_b64}"
+        let grant = gcp.core.url_encode("urn:ietf:params:oauth:grant-type:jwt-bearer")
+        let form = "grant_type=${grant}&assertion=${gcp.core.url_encode(assertion)}"
+        return exchange_form_token(token_uri, form, adc.quota_project_id, now_unix)?
+    }
+    fail gcp.core.GcpError {
+        kind: .Auth,
+        code: "UNSUPPORTED_ADC_TYPE",
+        message: "unsupported ADC credential type `${ctype}` (expected authorized_user or service_account)",
+    }
+}
+
+priv fn resolve_from_metadata(now_unix: i64) -> gcp.core.AccessToken needs { gcp.core.Transport } fails { gcp.core.GcpError } {
+    let req = gcp.core.HttpRequest {
+        method: .Get,
+        url: GCE_METADATA_TOKEN_URL,
+        headers: [gcp.core.Header { name: "Metadata-Flavor", value: "Google" }],
+    }
+    let resp = gcp.core.Transport.send(req)?
+    if resp.status < 200u16 || resp.status >= 300u16 {
+        fail gcp.core.GcpError { kind: .Auth, code: "NO_CREDENTIALS", message: "GCE metadata token unavailable (HTTP ${resp.status})" }
+    }
+    let parsed = try {
+        std.json.decode<OAuthTokenResponse>(resp.body_text())?
+    } catch {
+        err => fail gcp.core.GcpError { kind: .Auth, code: "INVALID_METADATA_JSON", message: "${err}" }
+    }
+    let .Some(tok) = parsed.access_token else {
+        fail gcp.core.GcpError { kind: .Auth, code: "NO_CREDENTIALS", message: "GCE metadata returned no access_token" }
+    }
+    gcp.core.AccessToken { token: tok, expires_at_unix: now_unix + (parsed.expires_in ?? 300) }
+}
+
+/// Resolves a Google Cloud OAuth2 access token using the official ADC precedence chain.
+pub fn resolve_adc_token() -> gcp.core.AccessToken needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Clock,
+    gcp.core.Transport,
+    gcp.core.JwtSigner,
+} fails { gcp.core.GcpError } {
+    let now_unix = std.sys.Clock.wall().ns / 1_000_000_000
+    let env_quota = std.sys.Env.var_non_empty("GOOGLE_CLOUD_QUOTA_PROJECT")
+
+    if std.sys.Env.var_non_empty("GOOGLE_OAUTH_ACCESS_TOKEN") is .Some(tok) {
+        return gcp.core.AccessToken { token: tok, expires_at_unix: now_unix + 1800, quota_project_id: env_quota }
+    }
+    if std.sys.Env.var_non_empty("CLOUDSDK_AUTH_ACCESS_TOKEN") is .Some(tok) {
+        return gcp.core.AccessToken { token: tok, expires_at_unix: now_unix + 1800, quota_project_id: env_quota }
+    }
+    if std.sys.Env.var_non_empty("GOOGLE_APPLICATION_CREDENTIALS") is .Some(cred_path) {
+        return resolve_from_adc_file(cred_path, now_unix)?
+    }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        let well_known = "${home}/.config/gcloud/application_default_credentials.json"
+        let has_adc = try {
+            std.sys.Fs.exists(well_known)?
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if has_adc {
+            return resolve_from_adc_file(well_known, now_unix)?
+        }
+    }
+    resolve_from_metadata(now_unix)?
+}
