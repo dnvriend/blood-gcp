@@ -1,4 +1,4 @@
-/// Agent-first GCP probe CLI built on blood-gcp (Blood 0.0.26).
+/// Agent-first GCP probe CLI built on blood-gcp (Blood 0.0.27).
 namespace bgcp_cli
 
 pub enum CliAction {
@@ -16,7 +16,7 @@ pub fn version_line() -> str {
 
 pub fn help_text() -> str {
     """
-    bgcp (blood-gcp v${gcp.core.SDK_VERSION}) — Native Blood 0.0.26 GCP SDK & probe CLI
+    bgcp (blood-gcp v${gcp.core.SDK_VERSION}) — Native Blood 0.0.27 GCP SDK & probe CLI
 
     USAGE:
       bgcp projects [--json]

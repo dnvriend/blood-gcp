@@ -6,5 +6,5 @@ Workspace {
         "gcp/services"
         "apps/bgcp"
     ]
-    toolchain: "0.0.26"
+    toolchain: "0.0.27"
 }

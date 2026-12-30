@@ -1,4 +1,4 @@
-/// Google Application Default Credentials (ADC) in pure Blood `0.0.26`.
+/// Google Application Default Credentials (ADC) in pure Blood `0.0.27`.
 /// Supports env OAuth token, Service Account RS256 JWT exchange, authorized_user refresh_token
 /// exchange (~/.config/gcloud/application_default_credentials.json), and GCE Metadata Server.
 namespace gcp.auth

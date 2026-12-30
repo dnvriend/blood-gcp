@@ -1,6 +1,6 @@
 # blood-gcp
 
-Native **Blood `0.0.26`** SDK and CLI (`bgcp`) for Google Cloud Platform — built with an isolated C11 native transport + RS256 crypto shim (`libcurl` + macOS `Security.framework` / Linux OpenSSL `libcrypto`) and pure Blood `caps: []` core & service clients.
+Native **Blood `0.0.27`** SDK and CLI (`bgcp`) for Google Cloud Platform — built with an isolated C11 native transport + RS256 crypto shim (`libcurl` + macOS `Security.framework` / Linux OpenSSL `libcrypto`) and pure Blood `caps: []` core & service clients.
 
 ## Architecture
 

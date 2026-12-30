@@ -1,9 +1,9 @@
-# blood-gcp — Native Blood 0.0.26 SDK & CLI for Google Cloud Platform
+# blood-gcp — Native Blood 0.0.27 SDK & CLI for Google Cloud Platform
 export PATH := $(HOME)/.blood/bin:$(HOME)/.local/bin:$(PATH)
 
 APP_NAME   := Blood GCP CLI
 CLI_BIN    := bgcp
-BLOOD_VER  := 0.0.26
+BLOOD_VER  := 0.0.27
 PREFIX_BIN ?= $(HOME)/.local/bin
 
 .DEFAULT_GOAL := help
@@ -20,7 +20,7 @@ pipeline-banner-%:
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 
-doctor: ## Verify Blood 0.0.26 toolchain and native tools
+doctor: ## Verify Blood 0.0.27 toolchain and native tools
 	@command -v blood >/dev/null || { echo "ERROR: blood not found on PATH"; exit 1; }
 	@blood --version | grep -q "$(BLOOD_VER)" || { echo "ERROR: expected blood $(BLOOD_VER), got: $$(blood --version)"; exit 1; }
 	@command -v clang >/dev/null || { echo "ERROR: clang not found"; exit 1; }

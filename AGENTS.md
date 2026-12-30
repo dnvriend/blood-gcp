@@ -1,6 +1,6 @@
 # AGENTS.md — blood-gcp
 
-Native Blood `0.0.26` SDK and CLI for Google Cloud Platform.
+Native Blood `0.0.27` SDK and CLI for Google Cloud Platform.
 
 ## Hard Rules
 
